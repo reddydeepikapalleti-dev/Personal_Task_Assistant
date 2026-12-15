@@ -1,0 +1,794 @@
+
+from flask import Flask, request, jsonify, render_template_string
+import sqlite3
+from pathlib import Path
+
+app = Flask(__name__)
+DB = Path(__file__).parent / "tasks.db"
+
+
+# DATABASE
+def connect():
+    con = sqlite3.connect(DB)
+    con.row_factory = sqlite3.Row
+    return con
+
+
+def initialize():
+    con = connect()
+
+    con.execute("""
+        CREATE TABLE IF NOT EXISTS tasks (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            title TEXT NOT NULL,
+            priority TEXT NOT NULL,
+            due_date TEXT,
+            status TEXT DEFAULT 'Pending'
+        )
+    """)
+
+    con.execute("""
+        CREATE TABLE IF NOT EXISTS events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            title TEXT NOT NULL,
+            event_date TEXT NOT NULL,
+            start_time TEXT NOT NULL,
+            end_time TEXT NOT NULL
+        )
+    """)
+
+    con.commit()
+    con.close()
+
+
+# COMPLETE WEBSITE
+HTML = """
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Personal Task Assistant</title>
+
+<style>
+* {
+    box-sizing: border-box;
+}
+
+body {
+    margin: 0;
+    font-family: Arial, sans-serif;
+    background: #f0f3f9;
+    color: #263238;
+}
+
+header {
+    background: #263b80;
+    color: white;
+    text-align: center;
+    padding: 25px;
+}
+
+nav {
+    margin-top: 15px;
+}
+
+nav button {
+    background: white;
+    color: #263b80;
+    margin: 5px;
+}
+
+.container {
+    width: 90%;
+    max-width: 950px;
+    margin: 25px auto;
+}
+
+.card {
+    background: white;
+    padding: 22px;
+    margin-bottom: 20px;
+    border-radius: 12px;
+    box-shadow: 0 3px 12px #00000012;
+}
+
+h2 {
+    color: #263b80;
+}
+
+input, select {
+    width: 100%;
+    padding: 12px;
+    margin: 8px 0 15px;
+    border: 1px solid #ccc;
+    border-radius: 6px;
+}
+
+button {
+    border: none;
+    padding: 11px 17px;
+    background: #263b80;
+    color: white;
+    border-radius: 6px;
+    cursor: pointer;
+    margin: 4px;
+}
+
+button:hover {
+    opacity: .85;
+}
+
+.delete {
+    background: #dc3545;
+}
+
+.complete {
+    background: #198754;
+}
+
+.task, .event {
+    background: #f5f7fc;
+    padding: 15px;
+    margin: 12px 0;
+    border-left: 5px solid #263b80;
+    border-radius: 7px;
+    overflow-wrap: anywhere;
+}
+
+.high { color: #dc3545; font-weight: bold; }
+.medium { color: #d18a00; font-weight: bold; }
+.low { color: #198754; font-weight: bold; }
+
+.stats {
+    display: flex;
+    justify-content: space-around;
+    flex-wrap: wrap;
+    font-weight: bold;
+}
+
+.hidden {
+    display: none;
+}
+
+.preview {
+    background: #fff4d9;
+    border-left: 5px solid #e5a000;
+    padding: 15px;
+    border-radius: 7px;
+}
+
+#message {
+    font-weight: bold;
+    color: #198754;
+}
+
+@media(max-width:600px) {
+    .container { width: 95%; }
+    .stats { flex-direction: column; }
+}
+</style>
+</head>
+
+<body>
+
+<header>
+    <h1>Personal Task Assistant</h1>
+    <p>Organize your tasks and manage your time</p>
+
+    <nav>
+        <button onclick="showPage('tasks')">My Tasks</button>
+        <button onclick="showPage('calendar')">Calendar</button>
+    </nav>
+</header>
+
+<main class="container">
+
+    <!-- TASK PAGE -->
+    <section id="tasksPage">
+
+        <div class="card">
+            <h2>Add New Task</h2>
+
+            <form id="taskForm">
+
+                <label>Task Name</label>
+                <input id="taskTitle" required
+                       placeholder="Enter your task">
+
+                <label>Priority</label>
+                <select id="priority">
+                    <option>High</option>
+                    <option selected>Medium</option>
+                    <option>Low</option>
+                </select>
+
+                <label>Due Date</label>
+                <input type="date" id="dueDate">
+
+                <button type="submit">Add Task</button>
+
+            </form>
+        </div>
+
+        <div class="card">
+            <h2>My Task List</h2>
+
+            <div class="stats">
+                <p>Total: <span id="total">0</span></p>
+                <p>Completed: <span id="completed">0</span></p>
+                <p>Pending: <span id="pending">0</span></p>
+            </div>
+
+            <div id="taskList"></div>
+        </div>
+
+    </section>
+
+
+    <!-- CALENDAR PAGE -->
+    <section id="calendarPage" class="hidden">
+
+        <div class="card">
+            <h2>Prepare Calendar Event</h2>
+
+            <form id="eventForm">
+
+                <label>Event Name</label>
+                <input id="eventTitle" required
+                       placeholder="Enter event name">
+
+                <label>Event Date</label>
+                <input type="date" id="eventDate" required>
+
+                <label>Start Time</label>
+                <input type="time" id="startTime" required>
+
+                <label>End Time</label>
+                <input type="time" id="endTime" required>
+
+                <button type="submit">Prepare Event</button>
+
+            </form>
+        </div>
+
+        <div class="card">
+            <h2>Event Confirmation</h2>
+            <div id="preview">
+                No event waiting for confirmation.
+            </div>
+        </div>
+
+        <div class="card">
+            <h2>Saved Events</h2>
+            <div id="eventList"></div>
+        </div>
+
+    </section>
+
+    <p id="message"></p>
+
+</main>
+
+
+<script>
+
+function showPage(page) {
+    document.getElementById("tasksPage").classList.toggle(
+        "hidden", page !== "tasks"
+    );
+
+    document.getElementById("calendarPage").classList.toggle(
+        "hidden", page !== "calendar"
+    );
+
+    if(page === "calendar") loadEvents();
+}
+
+
+// MESSAGE
+function notify(message) {
+    document.getElementById("message").textContent = message;
+}
+
+
+// TASK MANAGEMENT
+
+async function loadTasks() {
+    const response = await fetch("/api/tasks");
+    const tasks = await response.json();
+
+    const list = document.getElementById("taskList");
+    list.innerHTML = "";
+
+    let completed = 0;
+
+    tasks.forEach(task => {
+
+        if(task.status === "Completed") completed++;
+
+        const item = document.createElement("div");
+        item.className = "task";
+
+        const title = document.createElement("h3");
+        title.textContent = task.title;
+
+        if(task.status === "Completed") {
+            title.style.textDecoration = "line-through";
+        }
+
+        const info = document.createElement("p");
+        info.textContent =
+            "Priority: " + task.priority +
+            " | Due: " + (task.due_date || "Not set") +
+            " | Status: " + task.status;
+
+        const priority = document.createElement("p");
+        priority.className = task.priority.toLowerCase();
+        priority.textContent = task.priority + " Priority";
+
+        const complete = document.createElement("button");
+        complete.className = "complete";
+        complete.textContent =
+            task.status === "Completed" ? "Mark Pending" : "Complete";
+
+        complete.onclick = () => updateTask(task);
+
+        const edit = document.createElement("button");
+        edit.textContent = "Edit";
+        edit.onclick = () => editTask(task);
+
+        const remove = document.createElement("button");
+        remove.className = "delete";
+        remove.textContent = "Delete";
+        remove.onclick = () => deleteTask(task.id);
+
+        item.append(title, info, priority, complete, edit, remove);
+        list.appendChild(item);
+    });
+
+    document.getElementById("total").textContent = tasks.length;
+    document.getElementById("completed").textContent = completed;
+    document.getElementById("pending").textContent =
+        tasks.length - completed;
+}
+
+
+// ADD TASK
+document.getElementById("taskForm").onsubmit = async function(e) {
+    e.preventDefault();
+
+    const data = {
+        title: document.getElementById("taskTitle").value.trim(),
+        priority: document.getElementById("priority").value,
+        due_date: document.getElementById("dueDate").value
+    };
+
+    const response = await fetch("/api/tasks", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify(data)
+    });
+
+    const result = await response.json();
+
+    if(!response.ok) {
+        notify(result.error);
+        return;
+    }
+
+    this.reset();
+    loadTasks();
+    notify("Task added successfully!");
+};
+
+
+// UPDATE TASK
+async function updateTask(task) {
+
+    const status = task.status === "Completed"
+        ? "Pending" : "Completed";
+
+    const response = await fetch("/api/tasks/" + task.id, {
+        method: "PUT",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({
+            title: task.title,
+            priority: task.priority,
+            due_date: task.due_date,
+            status: status
+        })
+    });
+
+    if(response.ok) {
+        loadTasks();
+        notify("Task status updated!");
+    }
+}
+
+
+// EDIT TASK
+async function editTask(task) {
+
+    const title = prompt("Enter new task name:", task.title);
+    if(title === null) return;
+
+    const priority = prompt(
+        "Enter priority: High, Medium or Low",
+        task.priority
+    );
+
+    if(priority === null) return;
+
+    const normalized = priority.trim().toLowerCase();
+    const valid = ["high", "medium", "low"];
+
+    if(!title.trim() || !valid.includes(normalized)) {
+        notify("Enter a valid title and priority.");
+        return;
+    }
+
+    const response = await fetch("/api/tasks/" + task.id, {
+        method: "PUT",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({
+            title: title.trim(),
+            priority: normalized[0].toUpperCase() + normalized.slice(1),
+            due_date: task.due_date,
+            status: task.status
+        })
+    });
+
+    const result = await response.json();
+
+    if(response.ok) {
+        loadTasks();
+        notify("Task updated!");
+    } else {
+        notify(result.error);
+    }
+}
+
+
+// DELETE TASK
+async function deleteTask(id) {
+
+    if(!confirm("Are you sure you want to delete this task?")) return;
+
+    const response = await fetch("/api/tasks/" + id, {
+        method: "DELETE"
+    });
+
+    if(response.ok) {
+        loadTasks();
+        notify("Task deleted!");
+    }
+}
+
+
+// CALENDAR MANAGEMENT
+
+let proposedEvent = null;
+
+
+// PREPARE EVENT
+document.getElementById("eventForm").onsubmit = function(e) {
+    e.preventDefault();
+
+    proposedEvent = {
+        title: document.getElementById("eventTitle").value.trim(),
+        event_date: document.getElementById("eventDate").value,
+        start_time: document.getElementById("startTime").value,
+        end_time: document.getElementById("endTime").value
+    };
+
+    if(!proposedEvent.title ||
+       proposedEvent.end_time <= proposedEvent.start_time) {
+        notify("Please enter valid event details and time.");
+        return;
+    }
+
+    showPreview();
+};
+
+
+// CONFIRMATION PREVIEW
+function showPreview() {
+
+    const preview = document.getElementById("preview");
+    preview.innerHTML = "";
+
+    const box = document.createElement("div");
+    box.className = "preview";
+
+    const heading = document.createElement("h3");
+    heading.textContent = proposedEvent.title;
+
+    const details = document.createElement("p");
+    details.textContent =
+        "Date: " + proposedEvent.event_date +
+        " | Time: " + proposedEvent.start_time +
+        " - " + proposedEvent.end_time;
+
+    const question = document.createElement("p");
+    question.textContent =
+        "Do you want to save this event?";
+
+    const confirmButton = document.createElement("button");
+    confirmButton.textContent = "Confirm and Save";
+    confirmButton.onclick = confirmEvent;
+
+    const cancelButton = document.createElement("button");
+    cancelButton.className = "delete";
+    cancelButton.textContent = "Cancel";
+    cancelButton.onclick = cancelEvent;
+
+    box.append(heading, details, question,
+               confirmButton, cancelButton);
+
+    preview.appendChild(box);
+}
+
+
+// SAVE AFTER CONFIRMATION
+async function confirmEvent() {
+
+    if(!proposedEvent) return;
+
+    const response = await fetch("/api/events", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify(proposedEvent)
+    });
+
+    const result = await response.json();
+
+    if(!response.ok) {
+        notify(result.error);
+        return;
+    }
+
+    proposedEvent = null;
+
+    document.getElementById("eventForm").reset();
+
+    document.getElementById("preview").textContent =
+        "Event saved successfully!";
+
+    loadEvents();
+    notify("Calendar event saved!");
+}
+
+
+// CANCEL EVENT
+function cancelEvent() {
+
+    proposedEvent = null;
+
+    document.getElementById("eventForm").reset();
+
+    document.getElementById("preview").textContent =
+        "Event cancelled. No changes made.";
+
+    notify("Event cancelled.");
+}
+
+
+// LOAD EVENTS
+async function loadEvents() {
+
+    const response = await fetch("/api/events");
+    const events = await response.json();
+
+    const list = document.getElementById("eventList");
+    list.innerHTML = "";
+
+    if(events.length === 0) {
+        list.textContent = "No saved events.";
+        return;
+    }
+
+    events.forEach(event => {
+
+        const item = document.createElement("div");
+        item.className = "event";
+
+        const heading = document.createElement("h3");
+        heading.textContent = event.title;
+
+        const details = document.createElement("p");
+        details.textContent =
+            event.event_date + " | " +
+            event.start_time + " - " + event.end_time;
+
+        const remove = document.createElement("button");
+        remove.className = "delete";
+        remove.textContent = "Delete Event";
+        remove.onclick = () => deleteEvent(event.id);
+
+        item.append(heading, details, remove);
+        list.appendChild(item);
+    });
+}
+
+
+// DELETE EVENT AFTER CONFIRMATION
+async function deleteEvent(id) {
+
+    if(!confirm("Are you sure you want to delete this event?")) return;
+
+    const response = await fetch("/api/events/" + id, {
+        method: "DELETE"
+    });
+
+    if(response.ok) {
+        loadEvents();
+        notify("Event deleted successfully!");
+    }
+}
+
+
+// INITIALIZE
+loadTasks();
+
+</script>
+</body>
+</html>
+"""
+
+
+# HOME PAGE
+@app.route("/")
+def home():
+    return render_template_string(HTML)
+
+
+# GET TASKS
+@app.route("/api/tasks", methods=["GET"])
+def get_tasks():
+    con = connect()
+    tasks = con.execute(
+        "SELECT * FROM tasks ORDER BY id DESC"
+    ).fetchall()
+    con.close()
+
+    return jsonify([dict(t) for t in tasks])
+
+
+# ADD TASK
+@app.route("/api/tasks", methods=["POST"])
+def add_task():
+    data = request.get_json(silent=True) or {}
+
+    title = (data.get("title") or "").strip()
+    priority = data.get("priority", "Medium")
+    due_date = data.get("due_date", "")
+
+    if not title:
+        return jsonify({"error": "Task name is required"}), 400
+
+    if priority not in ["High", "Medium", "Low"]:
+        return jsonify({"error": "Invalid priority"}), 400
+
+    con = connect()
+    con.execute(
+        "INSERT INTO tasks (title, priority, due_date) VALUES (?, ?, ?)",
+        (title, priority, due_date)
+    )
+    con.commit()
+    con.close()
+
+    return jsonify({"message": "Task added"}), 201
+
+
+# UPDATE TASK
+@app.route("/api/tasks/<int:id>", methods=["PUT"])
+def update_task(id):
+    data = request.get_json(silent=True) or {}
+
+    title = (data.get("title") or "").strip()
+    priority = data.get("priority")
+    status = data.get("status")
+    due_date = data.get("due_date", "")
+
+    if not title:
+        return jsonify({"error": "Task name is required"}), 400
+
+    if priority not in ["High", "Medium", "Low"]:
+        return jsonify({"error": "Invalid priority"}), 400
+
+    if status not in ["Pending", "Completed"]:
+        return jsonify({"error": "Invalid status"}), 400
+
+    con = connect()
+    cursor = con.execute("""
+        UPDATE tasks
+        SET title=?, priority=?, due_date=?, status=?
+        WHERE id=?
+    """, (title, priority, due_date, status, id))
+
+    con.commit()
+    changed = cursor.rowcount
+    con.close()
+
+    if not changed:
+        return jsonify({"error": "Task not found"}), 404
+
+    return jsonify({"message": "Task updated"})
+
+
+# DELETE TASK
+@app.route("/api/tasks/<int:id>", methods=["DELETE"])
+def delete_task(id):
+    con = connect()
+    cursor = con.execute("DELETE FROM tasks WHERE id=?", (id,))
+    con.commit()
+    changed = cursor.rowcount
+    con.close()
+
+    if not changed:
+        return jsonify({"error": "Task not found"}), 404
+
+    return jsonify({"message": "Task deleted"})
+
+
+# GET EVENTS
+@app.route("/api/events", methods=["GET"])
+def get_events():
+    con = connect()
+    events = con.execute(
+        "SELECT * FROM events ORDER BY event_date, start_time"
+    ).fetchall()
+    con.close()
+
+    return jsonify([dict(e) for e in events])
+
+
+# ADD EVENT AFTER USER CONFIRMATION
+@app.route("/api/events", methods=["POST"])
+def add_event():
+    data = request.get_json(silent=True) or {}
+
+    title = (data.get("title") or "").strip()
+    date = data.get("event_date", "")
+    start = data.get("start_time", "")
+    end = data.get("end_time", "")
+
+    if not all([title, date, start, end]):
+        return jsonify({"error": "Fill all event details"}), 400
+
+    if end <= start:
+        return jsonify({"error": "Invalid event time"}), 400
+
+    con = connect()
+    con.execute("""
+        INSERT INTO events
+        (title, event_date, start_time, end_time)
+        VALUES (?, ?, ?, ?)
+    """, (title, date, start, end))
+
+    con.commit()
+    con.close()
+
+    return jsonify({"message": "Event created"}), 201
+
+
+# DELETE EVENT
+@app.route("/api/events/<int:id>", methods=["DELETE"])
+def delete_event(id):
+    con = connect()
+    cursor = con.execute("DELETE FROM events WHERE id=?", (id,))
+    con.commit()
+    changed = cursor.rowcount
+    con.close()
+
+    if not changed:
+        return jsonify({"error": "Event not found"}), 404
+
+    return jsonify({"message": "Event deleted"})
+
+
+# START APPLICATION
+if __name__ == "__main__":
+    initialize()
+    app.run(debug=True)
